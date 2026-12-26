@@ -1,0 +1,5 @@
+build/
+keystore/
+assets/dict.db
+tests/local.env
+__pycache__/

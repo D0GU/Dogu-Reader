@@ -1,0 +1,26 @@
+# Book club: month | title | author. Lines starting with "-" are spares for "Surprise me".
+# Only read once, when the app's book club is still empty.
+2027-01 | Night on the Milky Way Train | Kenji Miyazawa
+2027-02 | Yokohama Station SF | Yuba Isukari
+2027-03 | Three Days of Happiness | Sugaru Miaki
+2027-04 | Penguin Highway | Tomihiko Morimi
+2027-05 | Qualia the Purple | Hisamitsu Ueo
+2027-06 | The Tunnel to Summer, the Exit of Goodbyes | Mei Hachimoku
+2027-07 | Ten Billion Days and One Hundred Billion Nights | Ryu Mitsuse
+2027-08 | About a Place in the Kinki Region | Sesuji
+2027-09 | TITAN | Mado Nozaki
+2027-10 | Goth | Otsuichi
+2027-11 | Harmony | Project Itoh
+2027-12 | Lonely Castle in the Mirror | Mizuki Tsujimura
+- | The Night Is Short, Walk on Girl | Tomihiko Morimi
+- | The Decagon House Murders | Yukito Ayatsuji
+- | Genocidal Organ | Project Itoh
+- | Tezcatlipoca | Kiwamu Sato
+- | The Perfect Insider | MORI Hiroshi
+- | Whoever Steals This Book | Nowaki Fukamidori
+- | The Place Promised in Our Early Days | Arata Kanoh
+- | Paprika | Yasutaka Tsutsui
+- | Side-By-Side Dreamers | Iori Miyazawa
+- | Dark Water | Koji Suzuki
+- | The Complete Stories of Leonora Carrington | Leonora Carrington
+- | Japan Sinks | Sakyo Komatsu
