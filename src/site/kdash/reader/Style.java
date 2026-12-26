@@ -21,7 +21,7 @@ final class Style {
         s.append("html{visibility:hidden;margin:0!important;padding:0!important;width:__W__!important;height:__H__!important;")
          .append("max-width:none!important;overflow:hidden!important;columns:auto!important;background:#fff!important;")
          .append("writing-mode:horizontal-tb!important}");
-        s.append("body{margin:0!important;padding:0!important;border:0!important;width:__W__!important;height:__H__!important;")
+        s.append("body{direction:ltr!important;margin:0!important;padding:0!important;border:0!important;width:__W__!important;height:__H__!important;")
          .append("max-width:none!important;min-height:0!important;max-height:none!important;box-sizing:border-box!important;")
          .append("display:block!important;position:static!important;float:none!important;overflow:hidden!important;")
          .append("column-count:auto!important;column-width:__W__!important;column-gap:0!important;column-fill:auto!important;")

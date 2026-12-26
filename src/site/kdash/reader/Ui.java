@@ -1,6 +1,7 @@
 package site.kdash.reader;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
@@ -118,7 +119,11 @@ final class Ui {
         interface Rows {
             int count();
             View row(int i);
+            /** The size of the whole list, when only part of it has been fetched. */
+            default int total() { return count(); }
             void click(int i);
+            /** A long press. */
+            default void hold(int i) { }
             /** Asked for once the last page is shown. Returns true when more is on its way. */
             default boolean more() { return false; }
         }
@@ -128,6 +133,7 @@ final class Ui {
         private final int rowHeight;
         private Rows rows;
         int page;
+        boolean failed; // the rest of the list could not be fetched
 
         Pager(Context c, int rowDp) {
             super(c);
@@ -140,6 +146,8 @@ final class Ui {
             forward = button(c, "\u203a", v -> turn(1));
             label = line(c, "", 15, false);
             label.setGravity(Gravity.CENTER);
+            label.setOnClickListener(v -> { if (failed) { failed = false; refresh(); } });
+            label.setMinHeight(dp(c, 48));
             LinearLayout foot = row(c);
             foot.addView(back, spaced(c, 0, dp(c, 48), 1, 4));
             foot.addView(label, lp(0, -2, 1));
@@ -160,7 +168,7 @@ final class Ui {
             if (rows == null || body.getHeight() == 0) return;
             int n = rows.count(), per = perPage(), pages = Math.max(1, (n + per - 1) / per);
             page = Math.max(0, Math.min(page, pages - 1));
-            boolean more = page == pages - 1 && rows.more();
+            boolean more = page >= pages - 2 && !failed && rows.more(); // asked one page early, so turning rarely waits
             body.removeAllViews();
             for (int i = page * per; i < Math.min(n, (page + 1) * per); i++) {
                 final int at = i;
@@ -172,9 +180,10 @@ final class Ui {
                 holder.addView(line, new FrameLayout.LayoutParams(-1, 1, Gravity.BOTTOM));
                 holder.setSoundEffectsEnabled(false);
                 holder.setOnClickListener(x -> rows.click(at));
+                holder.setOnLongClickListener(x -> { rows.hold(at); return true; });
                 body.addView(holder, new LayoutParams(-1, rowHeight));
             }
-            label.setText((page + 1) + " / " + pages + (more ? "+" : ""));
+            label.setText(failed && page == pages - 1 ? "Tap for more" : (page + 1) + " / " + Math.max(pages, (rows.total() + per - 1) / per) + (more && rows.total() <= n ? "+" : ""));
             back.setVisibility(page > 0 ? VISIBLE : INVISIBLE);
             forward.setVisibility(page < pages - 1 ? VISIBLE : INVISIBLE);
         }
@@ -186,6 +195,64 @@ final class Ui {
             if (page >= pages) page = pages - 1;
             if (page != old) refresh();
         }
+    }
+
+    /** A cover, or the first letter of the title when there is none. */
+    static View cover(Context c, Bitmap b, String title) {
+        if (b != null) { ImageView i = image(c); i.setImageBitmap(b); return i; }
+        String t = title.replaceAll("^[^\\p{L}\\p{N}]+", "");
+        TextView v = text(c, t.isEmpty() ? "" : t.substring(0, t.offsetByCodePoints(0, 1)).toUpperCase(java.util.Locale.ROOT), 24, true);
+        v.setGravity(Gravity.CENTER);
+        v.setBackground(box(c, false));
+        return v;
+    }
+
+    /** Cover on the left, title and other lines beside it. Used for one book at a time. */
+    static LinearLayout header(Context c, View cover, String title, String... lines) {
+        LinearLayout r = row(c);
+        r.setGravity(Gravity.TOP);
+        LinearLayout.LayoutParams p = lp(dp(c, 96), dp(c, 140), 0);
+        p.rightMargin = dp(c, 14);
+        r.addView(cover, p);
+        LinearLayout t = column(c);
+        TextView head = text(c, title, 21, true);
+        head.setMaxLines(4);
+        head.setEllipsize(TextUtils.TruncateAt.END);
+        t.addView(head);
+        for (String l : lines) if (l != null && !l.isEmpty()) {
+            TextView v = text(c, l, 15, false);
+            v.setMaxLines(2);
+            v.setEllipsize(TextUtils.TruncateAt.END);
+            v.setPadding(0, dp(c, 4), 0, 0);
+            t.addView(v);
+        }
+        r.addView(t, lp(0, -2, 1));
+        return r;
+    }
+
+    /** How far along, as a thin bar. */
+    static View bar(Context c, double fraction) {
+        android.graphics.Paint ink = new android.graphics.Paint();
+        int line = dp(c, 1), thick = dp(c, 8);
+        return new View(c) {
+            @Override protected void onDraw(android.graphics.Canvas g) {
+                int top = (getHeight() - thick) / 2, bottom = top + thick;
+                ink.setStyle(android.graphics.Paint.Style.FILL);
+                g.drawRect(0, top, getWidth(), bottom, ink);
+                ink.setColor(Color.WHITE);
+                g.drawRect(Math.max(line, (float) (getWidth() * Math.min(1, fraction))), top + line, getWidth() - line, bottom - line, ink);
+                ink.setColor(Color.BLACK);
+            }
+        };
+    }
+
+    /** Needs a second tap, for things that cannot be undone. */
+    static TextView twice(Context c, String label, String sure, View.OnClickListener l) {
+        return button(c, label, v -> {
+            if (sure.contentEquals(((TextView) v).getText())) { l.onClick(v); return; }
+            ((TextView) v).setText(sure);
+            selected((TextView) v, true);
+        });
     }
 
     /** Title and one line of detail, with room for a picture. */

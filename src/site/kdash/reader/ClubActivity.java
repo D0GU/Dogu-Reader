@@ -4,7 +4,6 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.view.View;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.time.YearMonth;
@@ -82,10 +81,9 @@ public final class ClubActivity extends Screen {
 
     private View monthRow(YearMonth m, boolean now) {
         Library.Pick p = picks.get(m.toString());
-        ImageView pic = Ui.image(this);
         Library.Book b = p == null ? null : onDevice(p);
         Bitmap cover = b == null ? null : App.library.cover(b.path);
-        if (cover != null) pic.setImageBitmap(cover); else pic.setBackground(Ui.box(this, false));
+        View pic = Ui.cover(this, cover, p == null ? "" : p.title);
         String when = (now ? "\u25b8 " : "") + name(m);
         if (p == null) return Ui.item(this, "\u2014", when + " \u00b7 tap to choose", pic);
         return Ui.item(this, p.title, when + " \u00b7 " + (b == null ? p.author : b.finished ? "Finished \u2713" : b.started() ? "Reading" : "On this device"), pic);
@@ -101,21 +99,24 @@ public final class ClubActivity extends Screen {
         c.addView(Ui.rule(this));
         LinearLayout t = Ui.column(this);
         t.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), 0);
-        t.addView(Ui.text(this, p.title, 24, true));
-        t.addView(Ui.text(this, p.author, 17, false));
+        t.addView(Ui.header(this, Ui.cover(this, b == null ? null : App.library.cover(b.path), p.title), p.title, p.author,
+                b == null ? "Not on this device yet" : b.finished ? "Finished" : b.started() ? "You are reading this" : "On this device"));
         c.addView(t, Ui.lp(-1, 0, 1));
         add(c, b != null ? "Read" : "Get it from Kavita", v -> {
             inside = false;
             if (b != null) openBook(b.path);
             else {
-                startActivity(new Intent(this, CatalogActivity.class).putExtra("search", p.title));
-                overridePendingTransition(0, 0);
+                go(new Intent(this, CatalogActivity.class).putExtra("search", p.title));
             }
         });
-        add(c, "Surprise me with another", v -> work(() -> App.library.clubSurprise(m.toString()), ok -> reload(m), e -> { }));
+        add(c, "Surprise me with another", v -> surprise(m, (TextView) v));
         add(c, "Choose another myself", v -> choose(m));
         add(c, "Leave this month empty", v -> work(() -> { App.library.clubSet(m.toString(), null, null); return 0; }, x -> load(), e -> { }));
         show(c);
+    }
+
+    private void surprise(YearMonth m, TextView b) {
+        work(() -> App.library.clubSurprise(m.toString()), ok -> { if (ok) reload(m); else b.setText("No spare books left"); }, e -> { });
     }
 
     private void reload(YearMonth m) {
@@ -137,7 +138,7 @@ public final class ClubActivity extends Screen {
         t.setTextSize(15);
         t.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), Ui.dp(this, 8));
         c.addView(t);
-        add(c, "Surprise me", v -> work(() -> App.library.clubSurprise(m.toString()), ok -> { if (ok) reload(m); }, e -> { }));
+        add(c, "Surprise me", v -> surprise(m, (TextView) v));
         c.addView(Ui.rule(this));
         list = new Ui.Pager(this, 72);
         c.addView(list, Ui.lp(-1, 0, 1));

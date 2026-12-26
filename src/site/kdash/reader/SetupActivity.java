@@ -107,23 +107,25 @@ public final class SetupActivity extends Screen {
     private void kavita() {
         page("Kavita", "Looking for your server\u2026", null);
         work(() -> KoReader.servers(App.koreader()), s -> {
-            if (s.isEmpty()) { form("", ""); return; }
+            if (s.isEmpty()) { form("", "", "", ""); return; }
             KoReader.Server k = s.get(0);
             page("Kavita", "KOReader already knows a Kavita server:\n\n" + Uri.parse(k.url).getHost()
                     + "\n\nUse the same address and login here?", null,
                     Ui.button(this, "Use it", v -> connect(k.url, k.user, k.password)),
-                    Ui.button(this, "Enter another", v -> form("", "")),
+                    Ui.button(this, "Enter another", v -> form("", "", "", "")),
                     Ui.button(this, only == null ? "Skip" : "Cancel", v -> done()));
-        }, e -> form("", ""));
+        }, e -> form("", "", "", ""));
     }
 
-    private void form(String address, String error) {
+    private void form(String address, String name, String secret, String error) {
         LinearLayout c = Ui.column(this);
         int plain = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
         EditText url = Ui.input(this, "OPDS address", plain | InputType.TYPE_TEXT_VARIATION_URI);
         EditText user = Ui.input(this, "Username (often not needed)", plain);
         EditText pass = Ui.input(this, "Password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         url.setText(address);
+        user.setText(name);
+        pass.setText(secret);
         for (EditText e : new EditText[]{url, user, pass}) c.addView(e, Ui.spaced(this, -1, -2, 0, 8));
         page("Kavita", error.isEmpty() ? "In Kavita, copy the OPDS link from your account settings." : error, c,
                 Ui.button(this, "Connect", v -> { hideKeyboard(v); connect(url.getText().toString().trim(), user.getText().toString().trim(), pass.getText().toString()); }),
@@ -137,7 +139,7 @@ public final class SetupActivity extends Screen {
         work(() -> new Opds(root, user, pass).feed(root), f -> {
             App.prefs.edit().putString("catalog", root).putString("user", user).putString("password", pass).apply();
             done();
-        }, e -> form(address, "That did not work. " + App.message(e)));
+        }, e -> form(address, user, pass, "That did not work. " + App.message(e)));
     }
 
     private void done() {

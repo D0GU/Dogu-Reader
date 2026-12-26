@@ -16,6 +16,9 @@ This file is the source of truth: later decisions replace the matching line here
 - Default font as on a Kindle: Bookerly if the device has it (Amazon's font, never bundled), otherwise Readerly.
 - Book club: a calendar with one standalone book per month, apart from series reading. Filled for 2027 from `assets/club.txt`; any
   month can be swapped, surprised or emptied.
+- Random book from Kavita: over all libraries with EPUBs, or from the list on screen. Every series has the same chance, and the first book
+  of the series is offered. No repeats, and nothing that is already on the device. "Another one" has no limit.
+- The library opens on the book being read, with one Continue button. A long press on any book: finished or not, forget the place, delete.
 - The phone "decider" app is a separate project (not started): ask energy and time, one pick, one reroll; books/manga, games/anime, rest;
   imports go to a hidden "later" list.
 
@@ -27,6 +30,10 @@ This file is the source of truth: later decisions replace the matching line here
   character offset in the chapter, so it survives layout changes. Java passes the page size in, because `innerWidth` is not reliable on Android.
 - `evenOut()` in reader.js scales the publisher's usual paragraph to the reader's size and marks ordinary paragraphs (`pr-p`) and
   wrappers (`pr-w`), which `Style.java` then styles. Headings, centred lines and quotes keep their relative look.
+- `Downloads.java` remembers which file belongs to which Kavita book. File names can't tell: about 600 names in the library are shared by
+  several volumes. A file with the same name is only taken to be the same book if its size matches the server's.
+- Page turns pressed while a chapter loads are counted and done afterwards. A chapter that never answers is given up after 12 seconds.
+- After a jump, the menu offers the way back. The Back gesture does the same for the next ten pages, then leaves the book.
 - After a page turn, saving and preparing the next chapter wait 350 ms.
 - KOReader places: `DocFragment[n]` is the chapter, the rest is walked through the page. Without a match, the nearest element or the percentage.
 - Settings > Aa > Device sets how often a full refresh runs. It uses Onyx's `View.refreshScreen`, with a black flash as fallback.

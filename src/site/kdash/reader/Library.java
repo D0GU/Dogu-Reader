@@ -52,7 +52,7 @@ final class Library extends SQLiteOpenHelper {
     private final Context context;
 
     Library(Context c) {
-        super(c, "library.db", null, 2);
+        super(c, "library.db", null, 3);
         context = c;
         covers = new File(c.getFilesDir(), "covers");
         covers.mkdirs();
@@ -69,6 +69,7 @@ final class Library extends SQLiteOpenHelper {
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
         if (from < 2) createClub(db);
+        if (from < 3) db.execSQL("UPDATE books SET mtime=0"); // read every book again, now that more covers are found
     }
 
     // ---- book club: month "2027-01", or empty for the spares behind "Surprise me"
@@ -99,7 +100,7 @@ final class Library extends SQLiteOpenHelper {
         try {
             db.execSQL("UPDATE club SET month='' WHERE month=?", new Object[]{month});
             if (title != null) {
-                db.execSQL("DELETE FROM club WHERE month='' AND title=?", new Object[]{title});
+                db.execSQL("DELETE FROM club WHERE title=?", new Object[]{title});
                 db.execSQL("INSERT INTO club VALUES(?,?,?)", new Object[]{month, title, author == null ? "" : author});
             }
             db.setTransactionSuccessful();
@@ -159,9 +160,22 @@ final class Library extends SQLiteOpenHelper {
         getWritableDatabase().execSQL("UPDATE books SET finished=? WHERE path=?", new Object[]{finished ? 1 : 0, path});
     }
 
+    void forgetPlace(String path) {
+        getWritableDatabase().execSQL("UPDATE books SET spine=0, offset=-1, xpath=NULL, percent=0, finished=0, read_at=0 WHERE path=?", new Object[]{path});
+    }
+
+    /** Deletes the file. The place is kept, for when the same book is downloaded again. */
+    boolean delete(String path) {
+        File f = new File(path);
+        if (f.exists() && !f.delete()) return false;
+        getWritableDatabase().execSQL("UPDATE books SET present=0 WHERE path=?", new Object[]{path});
+        return true;
+    }
+
     /** Looks for new, changed and removed books. Only new or changed files are opened. */
     synchronized int scan() {
         List<File> files = new ArrayList<>();
+        if (App.books().exists() && App.books().listFiles() == null) return 0; // storage not ready: do not call every book gone
         walk(App.books(), 0, files);
         Map<String, long[]> known = new HashMap<>();
         try (Cursor c = getReadableDatabase().rawQuery("SELECT path,size,mtime,present FROM books", null)) {
@@ -224,17 +238,22 @@ final class Library extends SQLiteOpenHelper {
         try (FileOutputStream out = new FileOutputStream(coverFile(path))) { b.compress(Bitmap.CompressFormat.PNG, 100, out); }
     }
 
-    static Bitmap shrink(byte[] data) {
+    static Bitmap shrink(byte[] data) { return shrink(data, 160); }
+
+    /** At most h high and no wider than that, in the picture's own proportions. */
+    static Bitmap shrink(byte[] data, int h) {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(data, 0, data.length, o);
         if (o.outWidth <= 0) return null;
         o.inSampleSize = 1;
-        while (o.outHeight / (o.inSampleSize * 2) >= 160) o.inSampleSize *= 2;
+        while (Math.max(o.outHeight, o.outWidth) / (o.inSampleSize * 2) >= h) o.inSampleSize *= 2;
         o.inJustDecodeBounds = false;
         Bitmap src = BitmapFactory.decodeByteArray(data, 0, data.length, o);
         if (src == null) return null;
-        int h = 160, w = Math.max(1, Math.min(160, src.getWidth() * h / src.getHeight()));
+        double fit = Math.min(h / (double) src.getHeight(), h / (double) src.getWidth());
+        int w = Math.max(1, (int) Math.round(src.getWidth() * fit));
+        h = Math.max(1, (int) Math.round(src.getHeight() * fit));
         Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
         ColorMatrix m = new ColorMatrix();
         m.setSaturation(0);
@@ -334,5 +353,5 @@ final class Library extends SQLiteOpenHelper {
         }
     }
 
-    private static String plain(String s) { return s == null ? "" : s.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", ""); }
+    static String plain(String s) { return s == null ? "" : s.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", ""); }
 }

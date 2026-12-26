@@ -11,22 +11,31 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.function.LongConsumer;
 import org.w3c.dom.Element;
 
 /** OPDS catalog client, made for Kavita but using only standard OPDS 1.2. */
-final class Opds {
+class Opds {
     static final class Entry {
         String title = "", authors = "", summary = "";
         String openUrl;     // another list
         String downloadUrl; // an EPUB
         String thumbUrl;
         String otherType;   // set when the only download is not an EPUB
+        String format = "", size = ""; // "Epub" and "1.2 MB", when Kavita says so
+        int volumes;        // for a random pick: how many books its series has
     }
 
     static final class Feed {
         String title = "", next, search;
+        int total, perPage; // of the whole list, 0 when the server does not say
         final List<Entry> entries = new ArrayList<>();
     }
 
@@ -57,9 +66,11 @@ final class Opds {
             if ("next".equals(l.getAttribute("rel"))) f.next = resolve(url, l.getAttribute("href"));
             if ("search".equals(l.getAttribute("rel"))) f.search = resolve(url, l.getAttribute("href"));
         }
+        f.total = number(Xml.child(root, "totalResults"));
+        f.perPage = number(Xml.child(root, "itemsPerPage"));
         for (Element x : Xml.children(root, "entry")) {
             Entry e = new Entry();
-            e.title = Xml.text(Xml.child(x, "title"));
+            e.title = cleanTitle(Xml.text(Xml.child(x, "title")));
             List<String> names = new ArrayList<>();
             for (Element a : Xml.children(x, "author")) {
                 String n = Xml.text(Xml.child(a, "name"));
@@ -68,7 +79,7 @@ final class Opds {
             e.authors = String.join(", ", names);
             Element s = Xml.child(x, "summary");
             if (s == null) s = Xml.child(x, "content");
-            e.summary = Html.entities(Xml.text(s).replaceAll("<[^>]*>", " "), true).replaceAll("\\s+", " ").trim();
+            e.summary = Html.text(Html.text(Xml.text(s)).replaceAll("<[^>]*>", " ")).replaceAll("\\s+", " ").trim();
             String image = null;
             for (Element l : Xml.children(x, "link")) {
                 String rel = l.getAttribute("rel"), type = l.getAttribute("type");
@@ -83,14 +94,109 @@ final class Opds {
                         && e.openUrl == null) e.openUrl = href;
             }
             if (e.thumbUrl == null) e.thumbUrl = image;
+            Matcher m = FACTS.matcher(e.summary);
+            if (m.matches()) { // Kavita puts file facts in front of the description
+                e.format = m.group(1) != null ? m.group(1) : m.group(2).startsWith("epub") ? "Epub" : m.group(2);
+                e.size = m.group(3) == null ? "" : m.group(3);
+                e.summary = m.group(4) == null ? "" : m.group(4).trim();
+            }
             f.entries.add(e);
         }
         return f;
     }
 
+    private static final Pattern FACTS = Pattern.compile("(?:Format: (\\w+)|File Type: (\\S+) - ([\\d.,]+ \\w+))(?: Summary: (.*))?");
+
+    /** Without Kavita's reading-progress symbol, and without the series name when the book's own title repeats it. */
+    static String cleanTitle(String t) {
+        return t.replaceFirst("^[\\u25A0-\\u25FF\\u2B00-\\u2BFF]\\uFE0F?\\s+", "").replaceFirst("^(.+?) - (\\1(?![\\p{L}\\p{N}]).*)$", "$2");
+    }
+
+    private static int number(Element e) {
+        try { return Math.max(0, Integer.parseInt(Xml.text(e).trim())); } catch (NumberFormatException | NullPointerException x) { return 0; }
+    }
+
+    // ---- a random book
+
+    /** A list of books to pick from, of which only the first part has been fetched. */
+    static final class Shelf {
+        final List<Entry> known;
+        final String next;
+        final int total, perPage;
+        Shelf(Feed f) {
+            known = new ArrayList<>(f.entries);
+            next = f.next != null && f.next.matches(".*[?&]pageNumber=\\d+.*") && f.perPage > 0 ? f.next : null;
+            total = next == null ? known.size() : Math.max(known.size(), f.total);
+            perPage = f.perPage;
+        }
+    }
+
+    /** True for a book, or a series of EPUBs. Lists of lists, comics and PDFs are not. */
+    static boolean readable(Entry e) { return e.downloadUrl != null || (e.openUrl != null && e.format.equalsIgnoreCase("Epub")); }
+
+    static Shelf shelf(Feed f) {
+        for (Entry e : f.entries) if (readable(e)) return new Shelf(f);
+        return null;
+    }
+
+    /** Every library that has EPUBs. */
+    List<Shelf> shelves() throws IOException {
+        List<Entry> lists = feed(home).entries;
+        for (Entry e : lists) if (e.openUrl != null && e.openUrl.matches(".*/libraries/?")) { lists = feed(e.openUrl).entries; break; }
+        List<Shelf> out = new ArrayList<>();
+        IOException problem = null;
+        for (Entry e : lists) if (e.openUrl != null) try {
+            Shelf s = shelf(feed(e.openUrl));
+            if (s != null) out.add(s);
+        } catch (IOException x) { problem = x; }
+        if (out.isEmpty()) throw problem != null ? problem : new IOException("No EPUBs were found on the server");
+        return out;
+    }
+
+    /** Every series has the same chance, whichever library it is in. Of a series, the first book is returned. */
+    Entry random(List<Shelf> shelves, Random dice, Predicate<Entry> skip) throws IOException {
+        int all = 0;
+        for (Shelf s : shelves) all += s.total;
+        Entry spare = null;
+        for (int tries = 0; all > 0 && tries < 12; tries++) {
+            int n = dice.nextInt(all), at = 0;
+            while (n >= shelves.get(at).total) n -= shelves.get(at++).total;
+            Shelf s = shelves.get(at);
+            Entry e = null;
+            if (n < s.known.size()) e = s.known.get(n);
+            else if (s.next != null) {
+                List<Entry> page = feed(s.next.replaceFirst("([?&]pageNumber=)\\d+", "$1" + (n / s.perPage + 1))).entries;
+                if (n % s.perPage < page.size()) e = page.get(n % s.perPage);
+            }
+            if (e == null || !readable(e)) continue;
+            Entry book = e.downloadUrl != null ? e : firstBook(e);
+            if (book == null) continue;
+            if (!skip.test(book)) return book;
+            spare = book;
+        }
+        if (spare == null) throw new IOException("No EPUB turned up. Please try again");
+        return spare;
+    }
+
+    private Entry firstBook(Entry series) throws IOException {
+        Map<String, Entry> books = new LinkedHashMap<>();
+        for (Entry b : feed(series.openUrl).entries) if (b.downloadUrl != null) {
+            books.remove(b.downloadUrl); // Kavita repeats the book you are in at the top; its normal place counts
+            books.put(b.downloadUrl, b);
+        }
+        if (books.isEmpty()) return null;
+        Entry b = books.values().iterator().next();
+        b.volumes = books.size();
+        if (b.summary.isEmpty()) b.summary = series.summary;
+        if (b.authors.isEmpty()) b.authors = series.authors;
+        if (b.thumbUrl == null) b.thumbUrl = series.thumbUrl;
+        return b;
+    }
+
     /** The address of the results for a search, using the catalog's own search description. */
     String searchUrl(Feed feed, String query) throws IOException {
         String q = URLEncoder.encode(query, "UTF-8").replace("+", "%20");
+        if (feed.search == null) throw new IOException("This catalog does not offer search");
         if (feed.search.contains("{searchTerms}")) return feed.search.replace("{searchTerms}", q);
         Element d = Xml.parse(get(feed.search, 1 << 20)).getDocumentElement();
         for (Element u : Xml.children(d, "Url")) {
@@ -128,12 +234,16 @@ final class Opds {
         }
     }
 
-    /** Downloads to a .part file and renames it at the end, so a broken download never looks like a book. */
-    void download(String url, File target, LongConsumer progress) throws IOException {
+    /**
+     * Downloads to a .part file and renames it at the end, so a broken download never looks like a book.
+     * {@code same} is a file with the same name: when its size matches too, it is this book and is used as it is.
+     */
+    File download(String url, File target, File same, LongConsumer progress) throws IOException {
         File part = new File(target.getPath() + ".part");
         HttpURLConnection c = open(url);
         try {
             long total = c.getContentLengthLong(), done = 0;
+            if (same != null && total > 0 && same.length() == total) return same;
             try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(part)) {
                 byte[] buf = new byte[65536];
                 for (int n; (n = in.read(buf)) > 0; ) {
@@ -146,6 +256,7 @@ final class Opds {
             if (total > 0 && done != total) throw new IOException("The download was cut short");
             new Epub(part).close(); // refuses error pages and damaged files
             if (!part.renameTo(target)) throw new IOException("Could not save the book");
+            return target;
         } finally {
             c.disconnect();
             part.delete();

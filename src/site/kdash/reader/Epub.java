@@ -52,6 +52,7 @@ final class Epub implements Closeable {
     }
 
     private void load() throws IOException {
+        if (has("META-INF/rights.xml") && has("META-INF/encryption.xml")) throw new IOException("This book is copy-protected, so only the shop's own app can open it");
         Element rootfile = Xml.find(Xml.parse(read("META-INF/container.xml")), "rootfile");
         if (rootfile == null) throw new IOException("Not an EPUB: no package file");
         String opfPath = rootfile.getAttribute("full-path");
@@ -69,6 +70,11 @@ final class Epub implements Closeable {
             if (props.contains(" cover-image ")) coverPath = path;
         }
         readMetadata(Xml.child(pkg, "metadata"), hrefs);
+        if (coverPath == null || !has(coverPath)) {
+            coverPath = null;
+            for (String p : new java.util.TreeSet<>(types.keySet())) // no cover named: an image called "cover" will do
+                if (coverPath == null && types.get(p).startsWith("image/") && p.toLowerCase(Locale.ROOT).matches(".*cover[^/]*$") && has(p)) coverPath = p;
+        }
 
         Element sp = Xml.child(pkg, "spine");
         for (Element r : Xml.children(sp, "itemref")) {

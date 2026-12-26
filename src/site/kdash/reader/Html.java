@@ -132,6 +132,11 @@ final class Html {
         s = s.replaceAll("(?s)<!--.*?-->", "").replaceAll("(?is)<style\\b.*?</style\\s*>", "");
         s = s.replaceAll("(?i)</?(p|div|h[1-6]|li|ul|ol|br|hr|tr|td|th|table|blockquote|section|article|aside|pre|dt|dd|body|figure|figcaption)\\b[^>]*>", "\n");
         s = s.replaceAll("(?s)<[^>]*>", "");
+        return text(s);
+    }
+
+    /** Replaces every entity, by name or number, by its character. */
+    static String text(String s) {
         Matcher m = NUMERIC.matcher(s);
         StringBuffer out = new StringBuffer();
         while (m.find()) {

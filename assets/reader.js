@@ -95,6 +95,8 @@ window.PR = window.PR || (function () {
     if (!box) {
       box = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
       box.id = 'pr-box';
+      // Pages always run left to right; right-to-left text keeps its direction inside them.
+      if (getComputedStyle(document.body).direction === 'rtl') box.setAttribute('dir', 'rtl');
       while (document.body.firstChild) box.appendChild(document.body.firstChild);
       document.body.appendChild(box);
     }
@@ -205,7 +207,8 @@ window.PR = window.PR || (function () {
     }
   }
 
-  function boldStarts() {    nodes.slice().forEach(function (n) {
+  function boldStarts() {
+    nodes.slice().forEach(function (n) {
       if (!/[^\s]/.test(n.data)) return;
       var f = document.createDocumentFragment(), last = 0, m;
       var re = /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF]+/g;
@@ -228,8 +231,19 @@ window.PR = window.PR || (function () {
     if (o.even && !box) evenOut(o.body);
     function go() {
       if (done) return;
+      try { place(); } catch (e) { exact = false; try { measure(); show(0); } catch (x) { pages = 1; page = 0; } }
+      root.style.visibility = 'visible';
+      done = true;
+    }
+    function place() {
       layout(o.css, o.w, o.h);
       index();
+      if (pages === 1 && !/\S/.test(text) && box.querySelector('img,svg')) { // a cover or full-page picture: centred
+        box.style.cssText = 'display:flex!important;flex-direction:column;justify-content:center;align-items:center;height:' + H + 'px!important;padding:0!important';
+        var pic = box.querySelectorAll('img,svg');
+        for (var i = 0; i < pic.length; i++) pic[i].style.setProperty('display', 'block', 'important'); // no room kept for a line of text
+        measure();
+      }
       var offset = null;
       if (o.path != null) offset = fromPath(o.path);
       else if (o.offset != null) offset = o.offset;
@@ -239,8 +253,6 @@ window.PR = window.PR || (function () {
       else if (o.fraction != null) show(Math.floor(o.fraction * pages));
       else if (o.anchor) anchor(o.anchor);
       else show(offset == null ? 0 : pageOfOffset(offset));
-      root.style.visibility = 'visible';
-      done = true;
     }
     if (document.fonts && document.fonts.status !== 'loaded') {
       layout(o.css, o.w, o.h);

@@ -14,6 +14,7 @@ import java.util.concurrent.Executors;
 public final class App extends Application {
     static final Handler MAIN = new Handler(Looper.getMainLooper());
     static final ExecutorService IO = Executors.newFixedThreadPool(3);
+    static final ExecutorService NET = Executors.newFixedThreadPool(4); // covers and downloads, so a slow server never holds up a book
     static final ExecutorService SAVE = Executors.newSingleThreadExecutor(); // keeps saves in order
     static SharedPreferences prefs;
     static Library library;
@@ -58,7 +59,10 @@ public final class App extends Application {
     static String message(Throwable t) {
         if (t instanceof java.net.UnknownHostException) return "Could not reach the server. Is Wi-Fi on?";
         if (t instanceof java.net.SocketTimeoutException) return "The server took too long to answer.";
+        if (t instanceof java.net.ConnectException) return "Could not connect to the server.";
+        if (t instanceof javax.net.ssl.SSLException) return "The secure connection to the server failed.";
         String m = t.getMessage();
+        if (m != null && m.contains("Cleartext")) return "Only https addresses are allowed, so your login stays private.";
         return Opds.redact(m == null ? t.getClass().getSimpleName() : m);
     }
 }

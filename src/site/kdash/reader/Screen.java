@@ -18,6 +18,7 @@ import java.util.function.Consumer;
 /** Shared behaviour: no window animations, page keys, and background work that ends on the main thread. */
 abstract class Screen extends Activity {
     FrameLayout frame;
+    private boolean leaving; // a second tap before the next screen appears must not open it twice
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -46,9 +47,24 @@ abstract class Screen extends Activity {
         overridePendingTransition(0, 0);
     }
 
-    void go(Class<?> c) {
-        startActivity(new Intent(this, c));
+    @Override protected void onResume() {
+        super.onResume();
+        leaving = false;
+    }
+
+    void go(Class<?> c) { go(new Intent(this, c)); }
+
+    void go(Intent i) {
+        if (leaving) return;
+        leaving = true;
+        startActivity(i);
         overridePendingTransition(0, 0);
+    }
+
+    /** The library itself, also from a book that was opened somewhere else. */
+    void goLibrary() {
+        go(new Intent(this, LibraryActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
     }
 
     void show(View v) {
@@ -109,8 +125,6 @@ abstract class Screen extends Activity {
     }
 
     void openBook(String path) {
-        Intent i = new Intent(this, ReaderActivity.class).putExtra("path", path);
-        startActivity(i);
-        overridePendingTransition(0, 0);
+        go(new Intent(this, ReaderActivity.class).putExtra("path", path));
     }
 }

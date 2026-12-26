@@ -89,6 +89,37 @@ with sync_playwright() as p:
     check("different publishers look the same", looks[0] == looks[1], looks)
     check("scene breaks stay centred", looks[1]["middle"] == "center", looks)
 
+    # Odd chapters must open, show something and turn normally.
+    def odd(name, body, head="", attrs=""):
+        f = work / f"odd-{name}.xhtml"
+        f.write_text(f'<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title>{head}</head><body {attrs}>{body}</body></html>', encoding="utf-8")
+        s = opened(page, f, even=True)
+        n = 1
+        while page.evaluate("PR.next()"):
+            n += 1
+        check(f"{name}: walks every page", n == s["pages"], (n, s))
+        check(f"{name}: is visible", page.evaluate("getComputedStyle(document.documentElement).visibility") == "visible")
+        check(f"{name}: has a place", page.evaluate("PR.where().offset") >= 0)
+        return s
+
+    check("empty chapter is one page", odd("empty", "")["pages"] == 1)
+    check("picture-only chapter is one page", odd("picture", '<div><svg xmlns="http://www.w3.org/2000/svg" width="1600" height="2400" viewBox="0 0 16 24"><rect width="16" height="24"/></svg></div>')["pages"] == 1)
+    check("a picture page is centred", page.evaluate("(()=>{const r=document.querySelector('svg').getBoundingClientRect();return Math.abs(r.top-(830-r.bottom))<3&&Math.abs(r.left-(439-r.right))<3})()"),
+          page.evaluate("JSON.stringify(document.querySelector('svg').getBoundingClientRect())"))
+    check("one huge paragraph", odd("wall", "<p>" + "word " * 9000 + "</p>")["pages"] > 20)
+    odd("long word", "<p>" + "a" * 5000 + "</p>")
+    odd("wide table", "<table><tr>" + "".join(f"<td>column {i} text</td>" for i in range(30)) + "</tr></table><p>after</p>")
+    odd("fixed heights", '<div style="height:100vh;overflow:hidden;position:absolute;width:2000px"><p>' + "text here " * 900 + "</p></div>")
+    odd("vertical japanese", "<p>" + "\u65e5\u672c\u8a9e\u306e\u6587\u7ae0\u3002" * 600 + "</p>", '<style>html,body{writing-mode:vertical-rl}</style>')
+    rtl = "<p>" + "\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd " * 1500 + "</p>"
+    check("right-to-left book has pages", odd("right to left", rtl, "", 'dir="rtl"')["pages"] > 5)
+    opened(page, work / "odd-right to left.xhtml", even=True)
+    check("right-to-left text stays so", page.evaluate("getComputedStyle(document.querySelector('p')).direction") == "rtl")
+    check("right-to-left starts on screen", page.evaluate("(()=>{const r=document.querySelector('p').getClientRects()[0];return r.left>=-1&&r.right<=440})()"))
+    check("a bad link target still opens", page.evaluate("PR.anchor('no-such-place').page") == 0)
+    s = opened(page, made, path="/div[1]/p[2]/text()[1].99999")
+    check("KOReader place past the end of its paragraph", s["page"] < 3, s)
+
     worst_turn = worst_open = 0
     for f in sorted(work.glob("real*")):
         page.goto(f.as_uri())

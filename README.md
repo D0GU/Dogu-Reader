@@ -1,7 +1,7 @@
 # Palma Reader
 
-A calm, e-ink-first EPUB reader for the Boox Palma: volume-button page turns, one look for every book, Kavita (OPDS) browsing and
-downloads, KOReader progress import, offline dictionary, and a book club calendar.
+A calm, e-ink-first EPUB reader for the Boox Palma: volume-button page turns, one look for every book, Kavita (OPDS) browsing,
+random picks and downloads, KOReader progress import, offline dictionary, and a book club calendar.
 
 What it should do and how it works: [DESIGN.md](DESIGN.md).
 

@@ -24,13 +24,17 @@ public final class SettingsActivity extends Screen {
     }
 
     private void toggle(LinearLayout c, String key, String label, boolean otherwise) {
-        TextView[] t = new TextView[1];
-        t[0] = Ui.button(this, "", v -> {
-            App.prefs.edit().putBoolean(key, !App.prefs.getBoolean(key, otherwise)).apply();
-            t[0].setText(label + ": " + (App.prefs.getBoolean(key, otherwise) ? "on" : "off"));
+        LinearLayout r = Ui.row(this);
+        r.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 4), 0);
+        r.addView(Ui.line(this, label, 17, false), Ui.lp(0, -2, 1));
+        TextView b = Ui.button(this, App.prefs.getBoolean(key, otherwise) ? "On" : "Off", null);
+        b.setOnClickListener(v -> {
+            boolean on = !App.prefs.getBoolean(key, otherwise);
+            App.prefs.edit().putBoolean(key, on).apply();
+            b.setText(on ? "On" : "Off");
         });
-        t[0].setText(label + ": " + (App.prefs.getBoolean(key, otherwise) ? "on" : "off"));
-        c.addView(t[0], Ui.spaced(this, -1, Ui.dp(this, 52), 0, 6));
+        r.addView(b, Ui.spaced(this, Ui.dp(this, 80), Ui.dp(this, 48), 0, 4));
+        c.addView(r);
     }
 
     private void setup(String only) {

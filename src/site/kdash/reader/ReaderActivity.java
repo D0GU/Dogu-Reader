@@ -3,9 +3,11 @@ package site.kdash.reader;
 import android.annotation.SuppressLint;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.InputType;
+import android.text.format.DateFormat;
 import android.util.Log;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -29,6 +31,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
@@ -41,6 +44,7 @@ import org.json.JSONObject;
  * The reading screen. Two web views: one shows the current chapter, the other quietly prepares the next.
  * The book's own scripts never run, and nothing in a book can reach the network.
  */
+@SuppressLint("ClickableViewAccessibility")
 public final class ReaderActivity extends Screen {
     private static final String HOST = "book.invalid", BASE = "https://" + HOST + "/";
     private static final String POLICY = "default-src 'none'; img-src " + BASE + " data:; font-src " + BASE
@@ -64,9 +68,12 @@ public final class ReaderActivity extends Screen {
     private TextView footer;
     private View touch, overlay;
     private Ui.Pager overlayList;
-    private final Deque<int[]> history = new ArrayDeque<>(); // {chapter, offset} before each jump
+    private ScrollView overlayScroll;
+    private final Deque<int[]> history = new ArrayDeque<>(); // {chapter, offset, percent} before each jump
     private int offset, pin = -1, loads, turns, sinceClean, searchId; // pin: the place to hold while settings change
-    private boolean moving;
+    private boolean moving, dirty, gone; // dirty: settings changed while a chapter was loading
+    private int queued, sinceJump; // queued: page turns pressed while busy, forward counted up and back counted down
+    private static long lastCrash;
     private double bodySize; // the publisher's paragraph size, once a chapter with enough text has shown it
     private long pressedAt;
     private final Runnable settle = this::settled, relayout = this::relayoutNow;
@@ -80,12 +87,18 @@ public final class ReaderActivity extends Screen {
         TextView wait = message("Opening\u2026");
         frame.addView(wait, new FrameLayout.LayoutParams(-1, -1));
         work(() -> {
+            style.font = Fonts.existing(style.font);
             fontFiles = Fonts.sources(style.font);
             try (InputStream in = getAssets().open("reader.js")) { script = new String(Xml.readAll(in), StandardCharsets.UTF_8); }
             book = App.library.get(path);
             if (book == null) book = App.library.add(new File(path));
             return new Epub(new File(path));
-        }, e -> { epub = e; build(); }, e -> wait.setText("This book can't be opened.\n\n" + App.message(e)));
+        }, e -> { epub = e; build(); }, e -> {
+            LinearLayout c = Ui.column(this);
+            c.addView(message("This book can't be opened.\n\n" + App.message(e)), Ui.lp(-1, 0, 1));
+            c.addView(Ui.button(this, "Library", v -> goLibrary()), Ui.spaced(this, -1, Ui.dp(this, 52), 0, 8));
+            show(c);
+        });
     }
 
     private void build() {
@@ -148,7 +161,12 @@ public final class ReaderActivity extends Screen {
                 v.evaluateJavascript(script + "\nPR.open(" + pane.options + ");", x -> poll(pane, id));
             }
             @Override public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
-                finish(); // the place is already saved
+                if (gone) return true; // both views share one process
+                gone = true;
+                boolean again = SystemClock.uptimeMillis() - lastCrash < 20000;
+                lastCrash = SystemClock.uptimeMillis();
+                Log.w("PalmaReader", "page process ended, crashed: " + d.didCrash());
+                App.MAIN.post(() -> { if (again) finish(); else recreate(); }); // reopens at the saved place
                 return true;
             }
         });
@@ -180,6 +198,8 @@ public final class ReaderActivity extends Screen {
             String type = epub.type(path);
             return new WebResourceResponse(type, type.startsWith("text/") ? "utf-8" : null, 200, "OK", headers, new ByteArrayInputStream(data));
         } catch (IOException | RuntimeException e) {
+            if (u.getQueryParameter("load") != null) return new WebResourceResponse("text/html", "utf-8", 200, "OK", headers, new ByteArrayInputStream(
+                    "<!DOCTYPE html><html><head></head><body><p>This chapter is missing from the book's file.</p></body></html>".getBytes(StandardCharsets.UTF_8)));
             return new WebResourceResponse("text/plain", "utf-8", 404, "Not found", headers, new ByteArrayInputStream(new byte[0]));
         }
     }
@@ -204,6 +224,16 @@ public final class ReaderActivity extends Screen {
         p.options = o.toString();
         p.load = ++loads;
         p.web.loadUrl(BASE + Uri.encode(epub.spine.get(spine), "/") + "?load=" + p.load);
+        int id = p.load;
+        App.MAIN.postDelayed(() -> { // a chapter that never answers must not lock the book
+            if (isDestroyed() || p.load != id || p.ready) return;
+            Log.w("PalmaReader", "chapter " + spine + " did not load in time");
+            p.ready = true;
+            p.page = 0;
+            p.pages = 1;
+            p.web.evaluateJavascript("document.documentElement.style.visibility='visible'", null);
+            if (p == cur) arrived();
+        }, 12000);
     }
 
     private void poll(Pane p, int id) {
@@ -232,6 +262,8 @@ public final class ReaderActivity extends Screen {
     /** A new page of the current chapter is on screen. */
     private void arrived() {
         moving = false;
+        if (queued != 0) { int q = Integer.signum(queued); queued -= q; App.MAIN.post(() -> step(q, null)); }
+        if (dirty) { dirty = false; App.MAIN.post(() -> { if (!isDestroyed()) restyle(true); }); }
         footer();
         if (pressedAt > 0) {
             Log.i("PalmaReader", "turn took " + (SystemClock.uptimeMillis() - pressedAt) + " ms");
@@ -268,13 +300,21 @@ public final class ReaderActivity extends Screen {
     }
 
     @Override void turn(int by) {
-        if (overlay != null) { if (overlayList != null) overlayList.turn(by); return; }
+        if (overlay != null) {
+            if (overlayList != null) overlayList.turn(by);
+            else if (overlayScroll != null) {
+                if (overlayScroll.canScrollVertically(by)) overlayScroll.scrollBy(0, by * overlayScroll.getHeight() * 9 / 10);
+                else closeOverlay();
+            }
+            return;
+        }
         step(by, null);
     }
 
     /** One round trip to the page: follow the link under a tap, or turn. */
     private void step(int by, float[] tap) {
-        if (epub == null || cur == null || moving || !cur.ready) return;
+        if (epub == null || cur == null || isDestroyed()) return;
+        if (moving || !cur.ready) { if (tap == null || by != 0) queued = Math.max(-5, Math.min(5, queued + by)); return; }
         moving = true;
         pressedAt = SystemClock.uptimeMillis();
         String go = by > 0 ? "PR.next()" : by < 0 ? "PR.prev()" : "null";
@@ -292,6 +332,7 @@ public final class ReaderActivity extends Screen {
             } else if (r != null && position(cur, r)) {
                 pin = -1;
                 turns += by > 0 ? 1 : 0;
+                sinceJump++;
                 arrived();
             } else chapter(by);
         });
@@ -299,8 +340,9 @@ public final class ReaderActivity extends Screen {
 
     private void chapter(int by) {
         int to = cur.spine + by;
-        if (to < 0) { moving = false; return; }
-        if (to >= epub.spine.size()) { moving = false; theEnd(); return; }
+        if (to < 0) { moving = false; queued = 0; return; }
+        if (to >= epub.spine.size()) { moving = false; queued = 0; theEnd(); return; }
+        sinceJump++;
         turns += by > 0 ? 1 : 0;
         if (by > 0 && next.spine == to && next.ready) {
             Pane old = cur;
@@ -315,15 +357,28 @@ public final class ReaderActivity extends Screen {
     }
 
     private void jump(int spine, String kind, Object value) {
-        history.push(new int[]{cur.spine, offset});
-        if (history.size() > 30) history.removeLast();
-        closeOverlay();
+        remember();
         open(spine, kind, value);
+    }
+
+    private void remember() {
+        history.push(new int[]{cur.spine, offset, (int) Math.round(100 * epub.percentAt(cur.spine, cur.page / (double) Math.max(1, cur.pages)))});
+        if (history.size() > 30) history.removeLast();
+        sinceJump = queued = 0;
+        closeOverlay();
+    }
+
+    private void jumpBack() {
+        if (history.isEmpty() || moving) return;
+        closeOverlay();
+        int[] h = history.pop();
+        sinceJump = queued = 0;
+        open(h[0], "offset", h[1]);
     }
 
     private void follow(String url) {
         Uri u = Uri.parse(url);
-        if (!HOST.equals(u.getHost())) return; // links to the web do nothing while reading
+        if (!HOST.equals(u.getHost()) || u.getPath() == null || u.getPath().length() < 2) return; // links to the web do nothing while reading
         int spine = epub.spineIndex(u.getPath().substring(1));
         if (spine < 0) return;
         String f = u.getFragment();
@@ -342,7 +397,6 @@ public final class ReaderActivity extends Screen {
 
     // ---- touch: edges turn, the middle opens the menu, holding a word looks it up
 
-    @SuppressLint("ClickableViewAccessibility")
     private void listen(View v) {
         GestureDetector g = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent e) { return true; }
@@ -354,10 +408,11 @@ public final class ReaderActivity extends Screen {
             @Override public void onLongPress(MotionEvent e) {
                 if (cur == null || !cur.ready) return;
                 float[] p = point(e);
+                boolean low = e.getY() > v.getHeight() * 0.55f;
                 cur.web.evaluateJavascript("PR.word(" + p[0] + "," + p[1] + ")", r -> {
                     try {
                         Object w = new org.json.JSONTokener(r == null ? "null" : r).nextValue();
-                        if (w instanceof String && !((String) w).isEmpty() && !isDestroyed()) define((String) w);
+                        if (w instanceof String && !((String) w).isEmpty() && !isDestroyed()) define((String) w, low);
                     } catch (JSONException ignored) { }
                 });
             }
@@ -394,11 +449,13 @@ public final class ReaderActivity extends Screen {
         Ui.remove(overlay);
         overlay = null;
         overlayList = null;
+        overlayScroll = null;
     }
 
     private void menu() {
+        queued = 0;
         LinearLayout top = Ui.column(this);
-        top.addView(titleBar(book.title, Ui.button(this, "Library", v -> finish())));
+        top.addView(titleBar(book.title, Ui.button(this, "Library", v -> goLibrary())));
         top.addView(Ui.buttons(this, Ui.button(this, "Contents", v -> contents()), Ui.button(this, "Search", v -> search()),
                 Ui.button(this, "Aa", v -> look(0))));
         top.addView(Ui.rule(this));
@@ -407,10 +464,29 @@ public final class ReaderActivity extends Screen {
         bottom.setClickable(true);
         bottom.addView(Ui.rule(this));
         int t = epub.tocIndexFor(cur.spine);
-        TextView where = Ui.line(this, t < 0 ? "" : epub.toc.get(t).title, 15, false);
-        where.setGravity(Gravity.CENTER);
-        where.setPadding(0, Ui.dp(this, 6), 0, 0);
-        bottom.addView(where);
+        double at = epub.percentAt(cur.spine, cur.pages < 2 ? 0 : cur.page / (double) cur.pages);
+        LinearLayout info = Ui.row(this);
+        info.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), 0);
+        info.addView(Ui.line(this, Math.round(at * 100) + "%" + (t < 0 ? "" : " \u00b7 " + epub.toc.get(t).title), 15, false), Ui.lp(0, -2, 1));
+        int battery = ((BatteryManager) getSystemService(BATTERY_SERVICE)).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        info.addView(Ui.line(this, DateFormat.getTimeFormat(this).format(new Date()) + " \u00b7 battery " + battery + "%", 15, false));
+        bottom.addView(info);
+        View bar = Ui.bar(this, at);
+        bar.setOnTouchListener((v, e) -> { // tap anywhere on it to go there; the way back is offered in this menu
+            if (e.getAction() == MotionEvent.ACTION_UP && !moving) {
+                double to = Math.max(0, Math.min(0.999, e.getX() / v.getWidth()));
+                remember();
+                goPercent(to);
+            }
+            return true;
+        });
+        LinearLayout.LayoutParams wide = Ui.lp(-1, Ui.dp(this, 40), 0);
+        wide.leftMargin = wide.rightMargin = Ui.dp(this, 12);
+        bottom.addView(bar, wide);
+        if (!history.isEmpty()) {
+            bottom.addView(Ui.button(this, "\u21a9 Back to where I was (" + history.peek()[2] + "%)", v -> jumpBack()),
+                    Ui.spaced(this, -1, Ui.dp(this, 48), 0, 4));
+        }
         TextView back = Ui.button(this, "\u2039 Chapter", v -> { if (cur.spine > 0) jump(cur.spine - 1, null, null); });
         TextView refresh = Ui.button(this, "Refresh", v -> { closeOverlay(); frame.postDelayed(() -> Eink.clean(frame), 60); });
         TextView forward = Ui.button(this, "Chapter \u203a", v -> { if (cur.spine + 1 < epub.spine.size()) jump(cur.spine + 1, null, null); });
@@ -498,10 +574,10 @@ public final class ReaderActivity extends Screen {
         }, e -> status.setText(App.message(e)));
     }
 
-    private void define(String word) {
+    private void define(String word, boolean low) {
         work(() -> Dict.lookup(this, word), d -> {
             LinearLayout c = Ui.column(this);
-            c.addView(Ui.rule(this));
+            if (!low) c.addView(Ui.rule(this));
             c.addView(titleBar(d == null ? word : d[0], Ui.button(this, "Close", v -> closeOverlay())));
             TextView t = Ui.text(this, d == null ? "Not in the dictionary." : d[1], 17, false);
             t.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), Ui.dp(this, 14));
@@ -509,7 +585,9 @@ public final class ReaderActivity extends Screen {
             s.setOverScrollMode(View.OVER_SCROLL_NEVER);
             s.addView(t);
             c.addView(s, Ui.lp(-1, 0, 1));
-            overlay(c, frame.getHeight() * 2 / 5, Gravity.BOTTOM);
+            if (low) c.addView(Ui.rule(this));
+            overlay(c, frame.getHeight() * 2 / 5, low ? Gravity.TOP : Gravity.BOTTOM);
+            overlayScroll = s;
         }, e -> { });
     }
 
@@ -519,7 +597,7 @@ public final class ReaderActivity extends Screen {
         c.addView(message("The end.\n\nMark \u201c" + book.title + "\u201d as finished?"));
         c.addView(Ui.buttons(this, Ui.button(this, "Not yet", v -> closeOverlay()), Ui.button(this, "Finished", v -> {
             App.SAVE.execute(() -> App.library.setFinished(book.path, true));
-            finish();
+            goLibrary();
         })));
         overlay(c, -2, Gravity.BOTTOM);
     }
@@ -538,7 +616,7 @@ public final class ReaderActivity extends Screen {
         }
         c.addView(Ui.buttons(this, tabs));
         if (tab == 0) {
-            choice(c, "Font", style.font, () -> fontList());
+            choice(c, "Font", Fonts.label(style.font), () -> fontList());
             number(c, "Size", style.size, 60, 250, 5, "%", v -> style.size = v);
             number(c, "Boldness", style.weight, 0, 5, 1, "", v -> style.weight = v);
             number(c, "Line spacing", style.line, 100, 240, 5, "%", v -> style.line = v);
@@ -617,7 +695,9 @@ public final class ReaderActivity extends Screen {
                 @Override public int count() { return names.size(); }
                 @Override public View row(int i) {
                     String n = names.get(i);
-                    TextView t = Ui.line(ReaderActivity.this, n.equals("Book") ? "Book (the publisher's font)" : n, 18, n.equals(style.font));
+                    TextView t = Ui.line(ReaderActivity.this, Fonts.label(n), 18, n.equals(style.font));
+                    t.setTypeface(Fonts.typeface(getAssets(), n));
+                    if (n.equals(style.font)) t.setText("\u2713 " + t.getText());
                     t.setGravity(Gravity.CENTER_VERTICAL);
                     t.setPadding(Ui.dp(ReaderActivity.this, 14), 0, 0, 0);
                     return t;
@@ -643,6 +723,7 @@ public final class ReaderActivity extends Screen {
         App.save(style);
         next.spine = -1;
         next.ready = false;
+        if (!cur.ready) { margins(); dirty = true; return; }
         if (pin >= 0) { apply(reload); return; }
         cur.web.evaluateJavascript("PR.where()", r -> {
             if (isDestroyed()) return;
@@ -671,11 +752,12 @@ public final class ReaderActivity extends Screen {
             App.MAIN.postDelayed(settle, 350);
         });
     }
+
     // ---- leaving
 
     @Override public void onBackPressed() {
         if (overlay != null) closeOverlay();
-        else if (!history.isEmpty() && !moving) { int[] h = history.pop(); open(h[0], "offset", h[1]); }
+        else if (!history.isEmpty() && !moving && sinceJump < 10) jumpBack(); // after ten more pages, Back leaves the book again
         else finish();
     }
 

@@ -83,6 +83,36 @@ final class Fonts {
         return "Readerly";
     }
 
+    /** Falls back when a font file has been removed since it was chosen. */
+    static String existing(String family) {
+        return Arrays.asList("Serif", "Sans", "Book").contains(family) || sources(family)[0] != null ? family : preferred();
+    }
+
+    /** The name to show. */
+    static String label(String family) {
+        switch (family) {
+            case "SourceSerif": return "Source Serif";
+            case "Atkinson": return "Atkinson Hyperlegible";
+            case "Serif": return "Android serif";
+            case "Sans": return "Android sans";
+            case "Book": return "The book's own font";
+            default: return family;
+        }
+    }
+
+    static android.graphics.Typeface typeface(AssetManager assets, String family) {
+        try {
+            if (family.equals("Serif")) return android.graphics.Typeface.SERIF;
+            String s = sources(family)[0];
+            if (s == null) return android.graphics.Typeface.DEFAULT;
+            if (!s.startsWith("asset:")) return android.graphics.Typeface.createFromFile(s);
+            android.graphics.Typeface t = new android.graphics.Typeface.Builder(assets, s.substring(6)).setFontVariationSettings("'wght' 400").build();
+            return t == null ? android.graphics.Typeface.DEFAULT : t;
+        } catch (RuntimeException e) { // damaged font file
+            return android.graphics.Typeface.DEFAULT;
+        }
+    }
+
     static InputStream open(AssetManager assets, String source) throws IOException {
         return source.startsWith("asset:") ? assets.open(source.substring(6)) : new FileInputStream(source);
     }

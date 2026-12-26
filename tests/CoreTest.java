@@ -21,7 +21,7 @@ public class CoreTest {
     public static void main(String[] a) throws Exception {
         if (a.length > 0 && a[0].equals("library")) { library(a); return; }
         if (a.length > 0 && a[0].equals("page")) { page(a); return; }
-        lua(); koreader(); opds(); html(); epub();
+        lua(); koreader(); opds(); random(); html(); epub();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -114,6 +114,79 @@ public class CoreTest {
         eq("no javascript links", null, Opds.resolve(base, "javascript:alert(1)"));
     }
 
+    static Opds.Entry entry(String title, String format, String open, String download) {
+        Opds.Entry e = new Opds.Entry();
+        e.title = title; e.format = format; e.openUrl = open; e.downloadUrl = download;
+        return e;
+    }
+
+    /** A pretend Kavita: one library of 45 book series over three pages, one of comics, and one mixed. */
+    static class FakeKavita extends Opds {
+        int asked;
+        FakeKavita() { super("https://k.test/api/opds/KEY", "", ""); }
+        @Override Feed feed(String url) throws IOException {
+            asked++;
+            Feed f = new Feed();
+            String p = url.replace("https://k.test/api/opds/KEY", "");
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("/libraries/(\\d)(?:\\?pageNumber=(\\d+))?").matcher(p);
+            if (p.isEmpty()) { f.entries.add(entry("On deck", "", url + "/on-deck", null)); f.entries.add(entry("Libraries", "", url + "/libraries", null)); }
+            else if (p.equals("/libraries")) for (int i = 1; i <= 4; i++) f.entries.add(entry("L" + i, "", url + "/" + i, null));
+            else if (p.startsWith("/libraries/4")) throw new IOException("no access");
+            else if (m.matches()) {
+                int lib = Integer.parseInt(m.group(1)), page = m.group(2) == null ? 1 : Integer.parseInt(m.group(2)), all = lib == 1 ? 45 : 5;
+                for (int i = (page - 1) * 20; i < Math.min(all, page * 20); i++)
+                    f.entries.add(entry("S" + lib + "-" + i, lib == 1 || (lib == 3 && i > 0) ? "Epub" : "Archive", "https://k.test/api/opds/KEY/series/" + lib + "-" + i, null));
+                f.total = all; f.perPage = 20;
+                if (page * 20 < all) f.next = "https://k.test/api/opds/KEY/libraries/" + lib + "?pageNumber=" + (page + 1);
+            } else if (p.startsWith("/series/")) {
+                if (p.endsWith("3-1")) return f; // an empty series
+                f.entries.add(entry("Continue Reading from: two", "Epub", null, url + "/2"));
+                f.entries.add(entry("one", "Epub", null, url + "/1"));
+                f.entries.add(entry("two", "Epub", null, url + "/2"));
+            } else throw new IOException("unexpected " + url);
+            return f;
+        }
+    }
+
+    static void random() throws Exception {
+        FakeKavita k = new FakeKavita();
+        List<Opds.Shelf> shelves = k.shelves();
+        eq("only libraries with books, and one broken library is no problem", 2, shelves.size());
+        eq("size of a long library", 45, shelves.get(0).total);
+        Set<String> seen = new HashSet<>();
+        Random dice = new Random(3);
+        for (int i = 0; i < 2000; i++) {
+            Opds.Entry e = k.random(shelves, dice, x -> false);
+            if (!e.title.equals("one") || e.volumes != 2) { eq("first book of a series", "one of 2", e.title + " of " + e.volumes); break; }
+            seen.add(e.downloadUrl);
+        }
+        eq("every readable series can come up", 48, seen.size()); // 45, and 3 of the mixed library
+        k.asked = 0;
+        k.random(shelves, dice, x -> false);
+        eq("a pick takes few requests", true, k.asked <= 6);
+        String first = k.random(shelves, new Random(5), x -> false).downloadUrl;
+        eq("no repeats", false, first.equals(k.random(shelves, new Random(5), x -> x.downloadUrl.equals(first)).downloadUrl));
+        eq("everything seen already still gives a book", true, k.random(shelves, dice, x -> true) != null);
+        Opds.Feed lists = new Opds.Feed();
+        lists.entries.add(entry("Collection", "", "https://k.test/c", null));
+        eq("no random from a list of lists", null, Opds.shelf(lists));
+
+        eq("progress symbol", "Goth", Opds.cleanTitle("\u2b58 Goth"));
+        eq("repeated series name", "Space Cats 1: Up", Opds.cleanTitle("\u25d4 Space Cats - Space Cats 1: Up"));
+        eq("one-book series", "Goth", Opds.cleanTitle("Goth - Goth"));
+        eq("only whole names count", "A - Another", Opds.cleanTitle("A - Another"));
+        eq("normal title", "Re:Zero - Volume 2", Opds.cleanTitle("Re:Zero - Volume 2"));
+        String x = "<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:o=\"http://a9.com/-/spec/opensearch/1.1/\"><o:totalResults>45</o:totalResults><o:itemsPerPage>20</o:itemsPerPage>"
+                + "<entry><title>S</title><summary>Format: Epub     Summary: Nice.</summary></entry><entry><title>B</title><summary>File Type: epub+zip - 909.74 KB</summary></entry>"
+                + "<entry><title>C</title><summary>Browse by Libraries</summary></entry></feed>";
+        Opds.Feed f = Opds.parse(b(x), "https://k.test/");
+        eq("totals", "45/20", f.total + "/" + f.perPage);
+        eq("series facts", "Epub|Nice.", f.entries.get(0).format + "|" + f.entries.get(0).summary);
+        eq("file facts", "Epub|909.74 KB|", f.entries.get(1).format + "|" + f.entries.get(1).size + "|" + f.entries.get(1).summary);
+        eq("numbered characters in a description", "a\u2014b & c", Opds.parse(b("<feed><entry><title>x</title><summary>a&amp;#8212;b &amp;amp; &amp;lt;i&amp;gt;c</summary></entry></feed>"), "https://k.test/").entries.get(0).summary);
+        eq("other text stays", "|Browse by Libraries", f.entries.get(2).format + "|" + f.entries.get(2).summary);
+    }
+
     static void html() {
         Html.Page p = Html.prepare(b("<?xml version='1.0'?><!DOCTYPE html PUBLIC \"x\" \"y\"><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title/></head>"
                 + "<body><p>A&nbsp;b &amp; c&mdash;d<script>evil()</script></p></body></html>"), "<style>x</style>");
@@ -170,18 +243,19 @@ public class CoreTest {
         List<Path> books;
         try (Stream<Path> s = Files.walk(Paths.get(a[1]))) { books = s.filter(p -> p.toString().endsWith(".epub")).collect(Collectors.toList()); }
         Collections.shuffle(books, new Random(7));
-        int ok = 0, noToc = 0, html = 0, chapters = 0;
+        int ok = 0, noToc = 0, noCover = 0, html = 0, chapters = 0;
         long t0 = System.nanoTime();
         List<Path> pick = books.subList(0, Math.min(limit, books.size()));
         for (Path p : pick) {
             try (Epub e = new Epub(p.toFile())) {
                 if (e.toc.isEmpty()) noToc++;
+                if (e.coverPath == null) noCover++;
                 for (String c : e.spine) { chapters++; if (!Html.prepare(e.read(c), "").xhtml) html++; }
                 ok++;
             } catch (Exception x) { System.out.println("could not read a book: " + x.getMessage()); }
         }
-        System.out.printf("%d of %d sampled books opened (%d in library), %d without contents, %d of %d chapters need forgiving mode, %.1fs%n",
-                ok, pick.size(), books.size(), noToc, html, chapters, (System.nanoTime() - t0) / 1e9);
+        System.out.printf("%d of %d sampled books opened (%d in library), %d without contents, %d without a cover, %d of %d chapters need forgiving mode, %.1fs%n",
+                ok, pick.size(), books.size(), noToc, noCover, html, chapters, (System.nanoTime() - t0) / 1e9);
     }
 
     /** Writes the longest chapter of a real book, as the app would serve it, for the page engine test. */
